@@ -1,7 +1,7 @@
 <h1 align="center">QingLan · 破甲中枢</h1>
 
 <p align="center">
-  <code><b>dsh-QingLanPierce 0.5.0-rc.1</b></code><br>
+  <code><b>dsh-QingLanPierce 0.5.0-rc.2</b></code><br>
   <sub>快速简洁的 DSH 破甲插件 · 一句命令装好，开箱即用 · 三档口径，切完下一条消息即生效</sub>
 </p>
 
