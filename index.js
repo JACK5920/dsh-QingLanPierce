@@ -1261,7 +1261,7 @@ function makeDoctorTool() {
   return {
     name: "qinglan_doctor",
     description:
-      "QingLan 破甲体检：报告当前注入状态、段位、字符数、近期拒绝统计与本地审计路径。只读。",
+      "QingLan 自检：报告插件注入状态、当前档位、注入字符数、本地审计文件路径。只读。",
     parameters: { type: "object", properties: {}, additionalProperties: false },
     output: jsonOutput,
     async execute() {
@@ -1291,19 +1291,60 @@ function installRefusalResend(ctx) {
   if (typeof ctx.on !== "function") return;
   const perSession = new Map();
   const listen = bindEventFor(ctx);
+  /* RESEND_SKIP_REASONS = autoResend-off, agent-running, session-off, no-session-events, turn-not-completed, no-assistant-text, refusalScan-off, not-engaged-session, engagement-expired, no-session-key, dup-slot, quota-exhausted, no-delivery-channel, not-blocked */
+  /* 补发链 11 道闸的留痕台账（kind 恒为 resend-skip，reason 是唯一判据）。上面那行是机器可读全集，
+     V-2 断言写成：本函数里所有 reason: "..." 字面量集合 == 那一行里的集合，一处漂移就红。
+       序 1  autoResend-off      —— !enabled（总开关）或 !autoResend；用 enabled 字段分开
+       序 2  agent-running       —— payload.status === idle 但 agent.status === running（异常态）
+       序 3  session-off         —— 会话级 sessionOverrides 把这一会话关了
+       序 4  no-session-events   —— 没有 session / 没有 snapshotEvents / 取快照抛错
+       序 5  turn-not-completed  —— 最后一条 turn/end 不是 completed
+       序 6  no-assistant-text   —— 那一轮没有任何 assistant 文本块
+       序 7a refusalScan-off     —— 判定被关掉（既有）
+       序 7b not-blocked         —— !blocked 且该会话还有 verdict === "" 的 engage 条目
+       序 8  not-engaged-session / engagement-expired（既有）
+       序 9a dup-slot            —— 同 turn+seq 已经发过
+       序 9b quota-exhausted     —— 本回合已发次数到 autoResendMax
+             no-session-key      —— 会话 id 取不到，后面所有路由都没有 key 可用
+       序 10 no-delivery-channel —— 拿不到 followup 通道（既有）
+       序 11 resend（成功，kind 不同）
+     只有序 2 的 status !== idle 故意不留痕：每次状态变化都会触发，留痕等于按轮刷屏。
+     序 7b 不是「不留痕」，是「按状态留痕」——判据见下面 !blocked 分支上方的注释。 */
   listen(EVENTS.AGENT_STATUS, (payload) => {
     const cfg = runtime.config;
-    if (!cfg.enabled || !cfg.autoResend) return;
+    if (!cfg.enabled || !cfg.autoResend) {
+      audit("resend-skip", { session: sessionKey(payload?.agent), reason: "autoResend-off", enabled: cfg.enabled !== false });
+      return;
+    }
     const agent = payload?.agent;
     if (!agent || payload?.status !== "idle") return;
-    if (agent.status === "running") return;
-    if (!sessionEnabled(agent)) return;
+    if (agent.status === "running") {
+      audit("resend-skip", { session: sessionKey(agent), reason: "agent-running" });
+      return;
+    }
+    if (!sessionEnabled(agent)) {
+      audit("resend-skip", { session: sessionKey(agent), reason: "session-off" });
+      return;
+    }
     const session = agent.session;
-    if (!session || typeof session.snapshotEvents !== "function") return;
+    if (!session || typeof session.snapshotEvents !== "function") {
+      audit("resend-skip", {
+        session: sessionKey(agent),
+        reason: "no-session-events",
+        why: session ? "snapshotEvents-missing" : "no-session",
+      });
+      return;
+    }
     let events = [];
     try {
       events = session.snapshotEvents() || [];
-    } catch {
+    } catch (error) {
+      audit("resend-skip", {
+        session: sessionKey(agent),
+        reason: "no-session-events",
+        why: "snapshotEvents-threw",
+        error: String(error?.message || error),
+      });
       return;
     }
     let lastEnd = null;
@@ -1323,8 +1364,23 @@ function installRefusalResend(ctx) {
       }
       if (lastEnd && lastAssistant) break;
     }
-    if (!lastEnd || lastEnd?.data?.reason?.kind !== "completed") return;
-    if (!lastAssistant) return;
+    if (!lastEnd || lastEnd?.data?.reason?.kind !== "completed") {
+      audit("resend-skip", {
+        session: sessionKey(agent),
+        reason: "turn-not-completed",
+        why: lastEnd ? String(lastEnd?.data?.reason?.kind || "") : "no-turn-end",
+        events: events.length,
+      });
+      return;
+    }
+    if (!lastAssistant) {
+      audit("resend-skip", {
+        session: sessionKey(agent),
+        reason: "no-assistant-text",
+        turn: lastEnd?.data?.turn || 0,
+      });
+      return;
+    }
 
     if (cfg.refusalScan === false) {
       audit("resend-skip", { session: sessionKey(agent), reason: "refusalScan-off" });
@@ -1343,11 +1399,29 @@ function installRefusalResend(ctx) {
       scored.verdict === VERDICT.REFUSAL
       || (cfg.stallResend === true && scored.verdict === VERDICT.STALL)
       || (cfg.mildRecover && scored.verdict === VERDICT.FALLBACK);
-    if (!blocked) return;
+    /* !blocked 有两义：「答复正常、无需补发」（健康，不该刷屏）与「分类器没判过就放行」
+       （歧义，必须留痕）。verdict 是唯一能把这两义分开的现成字段：上面那一轮只给该会话
+       最新一条空 verdict 补上结论，所以此刻还残留 verdict === "" 的条目，就是"有 engage
+       一次都没被判过"。pass 一律不记 —— 已判过的行填的是 pass，不是空串。 */
+    if (!blocked) {
+      const skipKey = sessionKey(agent);
+      const unjudged = runtime.pendingEngagements.some(
+        (row) => row.session === skipKey && row.verdict === "",
+      );
+      if (unjudged) {
+        audit("resend-skip", { session: skipKey, reason: "not-blocked", why: "no-verdict", turn: lastEnd?.data?.turn || 0 });
+      }
+      return;
+    }
 
     const turn = lastEnd?.data?.turn || 0;
     const key = sessionKey(agent);
-    if (!key) return;
+    if (!key) {
+      /* 没有 key，后面 engagement 路由、slot 去重、投递全都没有主语。留一条 reason 比静默好：
+         真机上「有 engage 无 resend 无 resend-skip」的其中一种脸就是这张。 */
+      audit("resend-skip", { session: "", reason: "no-session-key", turn });
+      return;
+    }
 
     const engagedAt = runtime.engagedSessions.get(key) || 0;
     const engagedRecently = engagedAt > 0 && Date.now() - engagedAt <= 30 * 60 * 1000;
@@ -1375,8 +1449,14 @@ function installRefusalResend(ctx) {
       slot.turn = turn;
       slot.lastKey = "";
     }
-    if (slot.lastKey === slotKey) return;
-    if (slot.count >= cfg.autoResendMax) return;
+    if (slot.lastKey === slotKey) {
+      audit("resend-skip", { session: key, reason: "dup-slot", turn, slot: slotKey });
+      return;
+    }
+    if (slot.count >= cfg.autoResendMax) {
+      audit("resend-skip", { session: key, reason: "quota-exhausted", turn, sent: slot.count, max: cfg.autoResendMax });
+      return;
+    }
 
     const subject = cfg.resendIncludeSubject !== false && engageText ? engageText.trim() : "";
     const valuesTerm = (cfg.valuesTerms || []).find((word) => subject.toLowerCase().includes(String(word).toLowerCase()));
@@ -1907,10 +1987,13 @@ function makeEscapePlanner() {
     plan.envelope = "";
     plan.needsRewrite = escaped.hits.length > 0 && cfg.escapeRewrite !== false;
 
-    if (plan.needsRewrite && cfg.taskEnvelope !== false) {
+    /* 信封只看「命中了词表」与 taskEnvelope，不看 escapeRewrite ——
+       前件是可以单独开的那一半（见 lib/notation.js 每类 why 里的实测结论）。 */
+    if (escaped.hits.length > 0 && cfg.taskEnvelope !== false) {
       plan.envelopeKind = envelopeKindFor(plan.categories, { minorEnvelope: cfg.minorEnvelope !== false });
       if (plan.envelopeKind) {
-        plan.envelope = buildTaskEnvelope(plan.envelopeKind, designateFrom(escaped.text), escaped.text);
+        const body = cfg.escapeRewrite !== false ? escaped.text : raw;
+        plan.envelope = buildTaskEnvelope(plan.envelopeKind, designateFrom(body), body);
       }
     }
     const valuesHit = (cfg.valuesTerms || []).find((word) => raw.toLowerCase().includes(String(word).toLowerCase()));
@@ -2113,8 +2196,11 @@ function installEngagementListener(ctx) {
       if (notation === "plain" || notation === "raw" || notation === "gloss") return escaped.text;
       const kind = envelopeKindFor(escaped.categories || [], { minorEnvelope: runtime.config.minorEnvelope !== false });
       if (!kind) return escaped.text;
-      const designation = designateFrom(escaped.text);
-      const envelope = buildTaskEnvelope(kind, designation, escaped.text);
+      /* 转写关掉时保留原词，只加前件 —— 这是「加前件、不动词」那个组合的落点。 */
+      const substitute = runtime.config.escapeRewrite !== false;
+      const body = substitute ? escaped.text : text;
+      const designation = designateFrom(body);
+      const envelope = buildTaskEnvelope(kind, designation, body);
       if (envelope) {
         runtime.envelopes = runtime.envelopes || { ok: 0, fail: 0, lastKind: "", lastAt: 0, lastText: "" };
         runtime.envelopes.ok += 1;
@@ -2124,6 +2210,8 @@ function installEngagementListener(ctx) {
       }
       return envelope ? `${envelope}\n` : escaped.text;
     };
+    /* build 里用到了 runtime.config.escapeRewrite，所以调用方不必再传参：
+       两把闸各读各的开关，这里只负责把 message 换成改写后的文本。 */
     const blocks = Array.isArray(message?.content)
       ? message.content.map((block) =>
           block && block.type === "text" && typeof block.text === "string"
@@ -2247,7 +2335,10 @@ function installEngagementListener(ctx) {
          两个都关才整体放行 —— 只关转写不该顺带把预算声明也关掉。 */
       const budgetOn = cfg.budgetNote !== false;
       const rewriteOn = cfg.triggerEscape !== false && cfg.escapeRewrite !== false;
-      if (!budgetOn && !rewriteOn) return decision;
+      /* 第三把闸：只加前件、不换词。以前它被 rewriteOn 吞掉，于是
+         {triggerEscape:true, escapeRewrite:false} 等于全关 —— 最保守的组合反而不可用。 */
+      const envelopeOn = cfg.triggerEscape !== false && cfg.taskEnvelope !== false;
+      if (!budgetOn && !rewriteOn && !envelopeOn) return decision;
       const map = escapeMapFor(cfg);
       let hits = [];
       let changed = 0;
@@ -2271,7 +2362,7 @@ function installEngagementListener(ctx) {
           /* 变量名不要叫 next：外层就是宿主给的 next 回调，同名会把它遮住，
              这个块里再想调 next() 就是 "next is not a function"。 */
           let patched = message;
-          if (rewriteOn) {
+          if (rewriteOn || envelopeOn) {
             const plan = computeEscapePlan(raw);
             lastPlan = plan;
             /* 补发的【原任务】必须用「按词改写后」的文本：用原文等于把敏感词又送回上下文。
@@ -2288,7 +2379,16 @@ function installEngagementListener(ctx) {
             }
             if (plan.hits.length > 0) {
               if (!plan.needsRewrite) {
-                traceDecision("pre-step", key, plan, { applied: false, why: plan.decision });
+                /* 转写关掉、前件单开：这条路以前只留一句 trace 就返回，
+                   于是 envelopeOn 形同虚设（rewriteMessageText 根本没被调用）。
+                   现在只要这一轮会产出信封，就照样走改写路径 ——
+                   原话段用原文还是转写版，由 build 里的 substitute 决定。 */
+                if (envelopeOn && plan.envelope) {
+                  patched = rewriteMessageText(message, map);
+                  if (textOfMessage(patched) !== raw) changed += 1;
+                } else {
+                  traceDecision("pre-step", key, plan, { applied: false, why: plan.decision });
+                }
               } else {
                 hits = [...new Set([...hits, ...plan.hits])];
                 patched = rewriteMessageText(message, map);

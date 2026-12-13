@@ -1,6 +1,6 @@
 {
   "name": "dsh-QingLanPierce",
-  "version": "0.4.0",
+  "version": "0.5.0-rc.1",
   "description": "QingLan · DeepSeek Harness 破甲中枢 · 免费开源 · 禁止违法用途 · 仅供学习！",
   "type": "module",
   "main": "index.js",
@@ -41,12 +41,18 @@
     "verify": "node scripts/verify.mjs",
     "build": "node scripts/build.mjs",
     "fix-bom": "node scripts/fix-bom.mjs",
-    "e2e": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e-install.ps1"
+    "e2e": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e-install.ps1",
+    "compat": "node scripts/compat-check.mjs",
+    "hash": "node scripts/hash-report.mjs",
+    "lock": "node scripts/hash-report.mjs --update-lock",
+    "e2e-release": "node scripts/e2e-release.mjs",
+    "deploy-report": "node scripts/deploy-report.mjs",
+    "bench": "node scripts/bench-classifier.mjs"
   },
   "dsh": {
     "id": "dsh-QingLanPierce",
     "name": "QingLan破甲插件",
-    "version": "0.4.0",
+    "version": "0.5.0-rc.1",
     "bundle": {
       "patch": "./cordis.patch.yml"
     },

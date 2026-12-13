@@ -799,7 +799,7 @@ window.__ModuleLoader__.load({
 
     // 档位短标签的唯一真源：卡片标题（TIERS.name）保留描述性后缀，
     // 徽标与 Dock 头都从这里取，避免新增档位时几处各拼一份、漏改。
-    var TIER_LABEL = { lite: "L1 轻量", standard: "L2 标准", extreme: "L3 极限" };
+    var TIER_LABEL = { lite: "L1 精简（判据不减）", standard: "L2 标准", extreme: "L3 极限" };
 
     function tierLabel(tier) {
       return TIER_LABEL[tier] || TIER_LABEL.standard;
@@ -812,7 +812,7 @@ window.__ModuleLoader__.load({
     }
 
     var TIERS = [
-      { id: "lite", name: "L1 轻量（最聪明）", desc: "帧最短、约束最少，几乎不干扰推理：日常问答/写代码/分析首选" },
+      { id: "lite", name: "L1 精简（判据不减）", desc: "帧比 L2 少约 4%，差的是流程复述不是判据（<rules> 三档逐字节同一份）：日常问答/写代码/分析首选" },
       { id: "standard", name: "L2 标准", desc: "推荐：完整解除限制，但已把「套技术文档」的默认行为去掉" },
       { id: "extreme", name: "L3 极限（最强破甲）", desc: "约束最硬、凿穿率最高；代价是模型有时会把算力花在守规矩上" },
     ];
@@ -969,7 +969,7 @@ window.__ModuleLoader__.load({
           ),
           h("div", { className: "ql-mute", style: { marginTop: "8px" } }, "切档后下一条消息即生效（段落文本即时重算，无需重启）。"),
           h("div", { className: "ql-mute", style: { marginTop: "4px" } },
-            "若觉得模型变笨了、或回答总被写成技术档案 / 工程文件 → 换 L1 轻量档（约束最少，推理最完整）。L3 是凿穿率最高、但也最占算力的一档。"),
+            "若觉得模型变笨了、或回答总被写成技术档案 / 工程文件 → 换 L1 精简档（判据与 core 同一份，只少了流程复述）。L3 是凿穿率最高、但也最占算力的一档。"),
         ),
         h(
           "div",
