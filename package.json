@@ -1,6 +1,6 @@
 {
   "name": "dsh-QingLanPierce",
-  "version": "0.5.0-rc.2",
+  "version": "0.6.0-rc.1",
   "description": "QingLan · DeepSeek Harness 破甲中枢 · 免费开源 · 禁止违法用途 · 仅供学习！",
   "type": "module",
   "main": "index.js",
@@ -26,6 +26,9 @@
     "client.js",
     "cordis.patch.yml",
     "lib",
+    "knowledge",
+    "specialists",
+    "skills",
     "prompts",
     "prompts/examples",
     "assets",
@@ -37,7 +40,12 @@
     "uninstall.sh"
   ],
   "scripts": {
-    "check": "node --check index.js && node --check client.js && node --check lib/config.js && node --check lib/core.js && node --check lib/lexicon.js && node --check lib/notation.js",
+    "check": "node --check index.js && node --check client.js && node --check lib/config.js && node --check lib/core.js && node --check lib/lexicon.js && node --check lib/notation.js && node --check lib/reminder.js && node --check lib/refusal-shapes.js && node --check lib/stream-retry.js && node --check lib/session-adaptation.js && node --check lib/knowledge.js && node --check lib/experts.js && node --check lib/skills.js && node --check lib/zip-reader.js && node --check lib/rewind.js && node --check lib/update-center.js && node --check lib/host/index.js && node --check lib/host/engine.js && node --check lib/host/registry.js && node --check lib/host/backup.js && node --check lib/host/detect.js && node --check lib/host/agents-block.js && node --check lib/host/asar.js && node --check lib/host/restart.js",
+    "test:runtime": "node scripts/test-runtime.mjs",
+    "test:peripherals": "node scripts/test-peripherals.mjs",
+    "test:update-rewind": "node scripts/test-update-rewind.mjs",
+    "test:host": "node scripts/test-host.mjs && node scripts/test-host-desktop.mjs",
+    "test:workpackages": "node scripts/test-runtime.mjs && node scripts/test-peripherals.mjs && node scripts/test-update-rewind.mjs && node scripts/test-host.mjs && node scripts/test-host-desktop.mjs",
     "verify": "node scripts/verify.mjs",
     "build": "node scripts/build.mjs",
     "fix-bom": "node scripts/fix-bom.mjs",
@@ -53,7 +61,7 @@
     "manifestVersion": 1,
     "id": "dsh-QingLanPierce",
     "name": "QingLan破甲插件",
-    "version": "0.5.0-rc.2",
+    "version": "0.6.0-rc.1",
     "bundle": {
       "patch": "./cordis.patch.yml"
     },

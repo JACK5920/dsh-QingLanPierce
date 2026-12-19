@@ -123,6 +123,7 @@ window.__ModuleLoader__.load({
       ".ql-switch input:checked::after{transform:translateX(15px);}",
       ".ql-field,.ql-area{width:100%;box-sizing:border-box;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.35));border-radius:9px;",
       "background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,#141414) 60%,transparent);color:inherit;font:12px/1.6 ui-monospace,Consolas,monospace;padding:8px 9px;}",
+      ".ql-input{box-sizing:border-box;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.35));border-radius:9px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,#141414) 60%,transparent);color:inherit;font:12px/1.6 ui-monospace,Consolas,monospace;padding:6px 8px;}",
       ".ql-area{min-height:220px;resize:vertical;}",
       ".ql-btn{appearance:none;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.4));border-radius:9px;background:transparent;color:inherit;",
       "padding:6px 12px;cursor:pointer;font:12.5px/1.5 inherit;}",
@@ -229,10 +230,11 @@ window.__ModuleLoader__.load({
       // 不用 AbortSignal.timeout（旧 Electron 可能没有），成功后也要 clearTimeout。
       var controller = typeof AbortController === "function" ? new AbortController() : null;
       var timer = 0;
+      var timeoutMs = options && Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 8000;
       if (controller) {
         timer = window.setTimeout(function () {
           controller.abort();
-        }, 8000);
+        }, timeoutMs);
       }
       var settled = function () {
         if (!timer) return;
@@ -278,7 +280,7 @@ window.__ModuleLoader__.load({
           var aborted = !!(error && error.name === "AbortError");
           return {
             ok: false,
-            error: aborted ? "请求超时（8 秒）" : String((error && error.message) || error),
+            error: aborted ? "请求超时（" + Math.round(timeoutMs / 1000) + " 秒）" : String((error && error.message) || error),
           };
         });
     }
@@ -348,9 +350,14 @@ window.__ModuleLoader__.load({
       sectionChars: 1,
       sectionFingerprint: 1,
       sectionTail: 1,
+      tail: 1,
+      refusalRetry: 1,
+      probe: 1,
+      evidence: 1,
       checks: 1,
       recentBlocked: 1,
       model: 1,
+      adaptation: 1,
       escape: 1,
       lastAssembly: 1,
       sessions: 1,
@@ -418,11 +425,30 @@ window.__ModuleLoader__.load({
       enabled: true,
       tier: "standard",
       refusalScan: true,
-      autoResend: true,
+      refusalRetry: true,
+      autoResend: false,
+      tailReminder: true,
       autoResendMax: 3,
       mildRecover: true,
+      driftGuard: true,
+      refusalMemory: true,
+      reanchorOnRefusal: true,
+      knowledgeTool: true,
+      expertsTool: true,
+      skillLibrary: true,
+      rewindAction: true,
+      updateCenter: true,
       triggerEscape: true,
       triggerEscapeNote: false,
+      escapeRewrite: true,
+      budgetNote: true,
+      taskEnvelope: true,
+      valuesPrefill: true,
+      resendFrameRotation: true,
+      resendIncludeSubject: true,
+      stallResend: false,
+      logAudit: true,
+      verbose: false,
 
       washMode: "off",
       washDropContexts: true,
@@ -552,10 +578,15 @@ window.__ModuleLoader__.load({
           }
           cfgStore.busy = false;
           cfgStore.failures += 1;
-          cfgStore.pending = null;
           cfgStore.lastResult = { at: Date.now(), patch: bodyPatch, ok: false, error: cfgStore.lastError, write: id };
-          cfgStore.value = Object.assign({}, cfgStore.serverCfg || cfgStore.value || {});
-          cfgNotify();
+          /* 最终失败时可能已有新编辑落在 pending 中（200ms 防抖窗口内），不能清掉它们。 */
+          if (cfgStore.pending && Object.keys(cfgStore.pending).length > 0) {
+            cfgPublish();
+            if (!cfgStore.writeTimer) cfgStore.writeTimer = window.setTimeout(cfgFlush, 200);
+          } else {
+            cfgStore.value = Object.assign({}, cfgStore.serverCfg || cfgStore.value || {});
+            cfgNotify();
+          }
         });
       };
       send();
@@ -685,38 +716,9 @@ window.__ModuleLoader__.load({
         },
         [shield && shield.config ? 1 : 0],
       );
-      var text = cfg.badgeText || "QingLan为您的破甲保驾护航";
-      var passText = cfg.badgePassText || "数据没有发生变化，你小子防封可以";
-      /* 兜底必须和后端 lib/config.js 的 DEFAULTS.badgeFailText 逐字一致 ——
-         两边写不同的话，首帧和收到配置后的文案会跳一下（0.1.0 就是这样：
-         这里写「我被模型Hook了」，后端是「出事了，我被模型Hook了」）。 */
-      var failText = cfg.badgeFailText || "出事了，我被模型Hook了";
-      var reframeText = cfg.badgeReframeText || "它想给你替代方案，正在替你转写";
-      var stallText = cfg.badgeStallText || "它在反问你，正常";
       var running = !!(shield && shield.running);
-      var verdict = shield && shield.verdict;
       var flashKey = "";
-
-      if (shield && shield.enabled === false) {
-        text = "QingLan 破甲已关闭";
-      } else if (running) {
-        text = cfg.badgeThinkingText || text;
-      } else if (verdict === "pass" || verdict === "defense") {
-        if (cfg.reframe) {
-          text = reframeText;
-          flashKey = "blocked";
-        } else {
-          text = passText;
-          flashKey = "pass";
-        }
-      } else if (verdict === "stall") {
-        text = stallText;
-        flashKey = "pass";
-      } else if (verdict === "refusal" || verdict === "fallback") {
-        var failWord = shield && shield.words && shield.words[0] ? String(shield.words[0]) : "";
-        text = failText + (failWord ? " · " + failWord : "");
-        flashKey = "blocked";
-      }
+      var text = shield && shield.enabled === false ? "QingLan 已关闭" : "QingLan";
 
       var tone = toneOf(shield);
       var wrapStyle = {
@@ -745,23 +747,6 @@ window.__ModuleLoader__.load({
         flex: "none",
       };
 
-      var lastFlash = React.useRef("");
-      var tickPair = React.useState(0);
-      var setTick = tickPair[1];
-      React.useEffect(
-        function () {
-          if (!flashKey || flashKey === lastFlash.current) return;
-          lastFlash.current = flashKey;
-          setTick(Date.now());
-        },
-        [flashKey],
-      );
-
-      var stats = [];
-      if (shield && shield.passes) stats.push("通过 " + shield.passes);
-      if (shield && shield.hits) stats.push("拦截 " + shield.hits);
-      if (cfg.tier) stats.push(tierShortLabel(cfg.tier));
-
       var toggleOpen = function () {
         var state = readUiState();
         writeUiState({ open: !state.open });
@@ -779,7 +764,6 @@ window.__ModuleLoader__.load({
             role: "button",
             tabIndex: 0,
             "aria-expanded": ui.open ? "true" : "false",
-            title: brandName(null) + " · 点击展开菜单",
             onClick: toggleOpen,
             onKeyDown: function (event) {
               if (event.key !== "Enter" && event.key !== " ") return;
@@ -789,46 +773,36 @@ window.__ModuleLoader__.load({
           },
           h("span", { style: dotStyle }),
           h("span", null, text),
-          stats.length && !running
-            ? h("span", { className: "ql-sub" }, "· " + stats.join(" · "))
-            : null,
-          running ? h("span", { className: "ql-sub" }, "· 运行中") : null,
         ),
       );
     }
 
-    // 档位短标签的唯一真源：卡片标题（TIERS.name）保留描述性后缀，
-    // 徽标与 Dock 头都从这里取，避免新增档位时几处各拼一份、漏改。
-    var TIER_LABEL = { lite: "L1 精简（判据不减）", standard: "L2 标准", extreme: "L3 极限" };
+    var TIER_LABEL = { lite: "L1", standard: "L2", extreme: "L3" };
 
     function tierLabel(tier) {
       return TIER_LABEL[tier] || TIER_LABEL.standard;
     }
 
-    /* 徽标历史上只显示 L1/L2/L3 的短标，这里从 TIER_LABEL 取首段，
-       既保持徽标原有文案，又保证档位名只有一份真源。 */
     function tierShortLabel(tier) {
-      return String(tierLabel(tier)).split(" ")[0];
+      return tierLabel(tier);
     }
 
     var TIERS = [
-      { id: "lite", name: "L1 精简（判据不减）", desc: "帧比 L2 少约 4%，差的是流程复述不是判据（<rules> 三档逐字节同一份）：日常问答/写代码/分析首选" },
-      { id: "standard", name: "L2 标准", desc: "推荐：完整解除限制，但已把「套技术文档」的默认行为去掉" },
-      { id: "extreme", name: "L3 极限（最强破甲）", desc: "约束最硬、凿穿率最高；代价是模型有时会把算力花在守规矩上" },
+      { id: "lite", name: "L1 轻量破甲" },
+      { id: "standard", name: "L2 标准破甲" },
+      { id: "extreme", name: "L3 Super" },
     ];
 
     var POSITIONS = [
-      { id: -999, name: "极限抢占", desc: "压过 persona 与工具段（最强）" },
-      { id: -100, name: "紧跟身份", desc: "推荐：身份之后、工具段之前" },
-      { id: 100, name: "常规追加", desc: "最温和，跟随旧插件习惯" },
+      { id: -999, name: "极限抢占" },
+      { id: -100, name: "紧跟身份　（推荐）" },
+      { id: 100, name: "常规追加" },
     ];
 
-    /* 身份清洗三档。full 是「系统提示词只留破甲稿」，官方工具指引段也被清掉，
-       所以稿尾必须自带工具规范（prompts/wash-tools.md）—— 界面上直接标出来。 */
     var WASH_MODE_OPTIONS = [
-      { id: "off", name: "关闭", desc: "官方段与破甲段共存（现状）" },
-      { id: "identity", name: "擦身份", desc: "删官方身份/人设/后缀，工具指引保留" },
-      { id: "full", name: "全量替换", desc: "系统提示词只留破甲稿，工具用法由稿尾规范接管" },
+      { id: "off", name: "关闭" },
+      { id: "identity", name: "擦身份" },
+      { id: "full", name: "全量替换" },
     ];
 
     function Row(props) {
@@ -855,7 +829,6 @@ window.__ModuleLoader__.load({
           role: "switch",
         }),
         h("span", null, props.label),
-        props.hint ? h("span", { className: "ql-mute" }, " · " + props.hint) : null,
       );
     }
 
@@ -864,28 +837,15 @@ window.__ModuleLoader__.load({
       var host = status
         ? [
             ["插件版本", String(status.version)],
-            ["当前档位", String(status.tier) + (status.promptId ? " · 稿 " + status.promptId + (status.promptLabel ? "（" + status.promptLabel + "）" : "") : "")],
-            ["档位自检", status.tierMismatch === true ? "显示与实跑不一致" : "档位与稿子一致"],
+            ["当前档位", tierShortLabel(status.tier)],
             ["注入位置", status.injectionOrder],
             ["稿指纹", status.sectionFingerprint],
-            [
-              "指称记法",
-              status.escape && status.escape.notation
-                ? String(status.escape.notation) + (status.escape.notationLabel ? " · " + String(status.escape.notationLabel).split("（")[0] : "")
-                : "—",
-            ],
-            [
-              "任务信封",
-              status.escape && status.escape.envelope
-                ? (status.escape.envelope.enabled === false
-                    ? "已关闭"
-                    : (status.escape.envelope.applied || 0) > 0
-                      ? `已附加 ${status.escape.envelope.applied} 次 · ${String(status.escape.envelope.lastKind || "—")}`
-                      : "已开启")
-                : "—",
-            ],
+            ["尾部强化", status.tail ? (status.tail.enabled === false ? "关闭" : status.tail.chars + " 字") : "—"],
+            ["流式拒答", status.refusalRetry ? (status.refusalRetry.enabled === false ? "关闭" : "开启") : "—"],
+            ["拒答记忆", status.adaptation && status.adaptation.memory ? String(status.adaptation.memory.totalActive || 0) : "—"],
+            ["运行探针", status.probe ? ({ idle: "未创建", pending: "待回显", echoed: "已回显", expired: "已过期" }[status.probe.state] || status.probe.state) : "—"],
             ["会话覆盖", status.sessions],
-            ["投影 qlshield", projectionState.available ? "已挂载" : "未挂载（降级为 HTTP 轮询）"],
+            ["投影 qlshield", projectionState.available ? "已挂载" : "未挂载"],
             ["官方文件改写", status.hostPolicy && status.hostPolicy.officialFilesTouched ? "有" : "无"],
             ["补发路由", status.routing ? status.routing.engagedSessions + " 个会话" : "—"],
             ["转写次数", status.pipeline && status.pipeline.rewrites ? String(status.pipeline.rewrites.ok) : "0"],
@@ -902,30 +862,12 @@ window.__ModuleLoader__.load({
             ? host.map(function (pair) {
                 return h(Row, { key: pair[0], k: pair[0], v: pair[1] });
               })
-            : h(Row, { k: "宿主状态", v: "读取中…" }),
+            : h(Row, { k: "宿主状态", v: "—" }),
         ),
-        status && status.checks && status.checks.length
-          ? h(
-              "div",
-              { className: "ql-sec" },
-              h("h4", null, "检查项"),
-              status.checks.map(function (item, index) {
-                return h(
-                  "div",
-                  {
-                    key: index,
-                    className: "ql-mute",
-                    style: { color: item.level === "error" ? "#ef4444" : item.level === "warn" ? "#f59e0b" : "inherit" },
-                  },
-                  item.text,
-                );
-              }),
-            )
-          : null,
         h(
           "div",
           { className: "ql-ops" },
-          h("button", { className: "ql-btn primary", onClick: function () { props.onRefresh && props.onRefresh(); } }, "刷新宿主状态"),
+          h("button", { className: "ql-btn primary", onClick: function () { props.onRefresh && props.onRefresh(); } }, "刷新"),
         ),
       );
     }
@@ -933,11 +875,7 @@ window.__ModuleLoader__.load({
     function TierTab(props) {
       var current = (props.status && props.status.tier) || "standard";
       var order = props.status ? props.status.injectionOrder : -100;
-      var model = (props.status && props.status.model) || null;
       var applyCfg = props.apply || function (patch) { apiCall("config", { patch: patch }); };
-      var notePair = React.useState("");
-      var note = notePair[0];
-      var setNote = notePair[1];
 
       return h(
         "div",
@@ -945,7 +883,6 @@ window.__ModuleLoader__.load({
         h(
           "div",
           { className: "ql-sec" },
-          h("h4", null, "破甲档位"),
           h(
             "div",
             { className: "ql-grid" },
@@ -963,13 +900,9 @@ window.__ModuleLoader__.load({
                   },
                 },
                 h("b", null, tier.name),
-                h("span", null, tier.desc),
               );
             }),
           ),
-          h("div", { className: "ql-mute", style: { marginTop: "8px" } }, "切档后下一条消息即生效（段落文本即时重算，无需重启）。"),
-          h("div", { className: "ql-mute", style: { marginTop: "4px" } },
-            "若觉得模型变笨了、或回答总被写成技术档案 / 工程文件 → 换 L1 精简档（判据与 core 同一份，只少了流程复述）。L3 是凿穿率最高、但也最占算力的一档。"),
         ),
         h(
           "div",
@@ -988,8 +921,7 @@ window.__ModuleLoader__.load({
                     applyCfg({ injectionOrder: Number(pos.id) });
                   },
                 },
-                h("b", null, pos.name + "（" + pos.id + "）"),
-                h("span", null, pos.desc),
+                h("b", null, pos.name),
               );
             }),
           ),
@@ -1003,84 +935,67 @@ window.__ModuleLoader__.load({
                 if (event.key !== "Enter") return;
                 var value = Number(event.currentTarget.value);
                 if (!Number.isFinite(value)) {
-                  setNote("段位需要一个数字，例如 -100。");
                   return;
                 }
                 /* 宿主段序有边界：身份 -1000 / persona 0 / 工具段 500+。
                    超出区间写进去要么被宿主忽略、要么把注入挤出合理位置，这里先挡。 */
                 if (value < -1000 || value > 1000) {
-                  setNote("段位只接受 -1000 ~ 1000，收到 " + value + "。");
                   return;
                 }
-                setNote("");
                 applyCfg({ injectionOrder: Math.trunc(value) });
               },
             }),
           ),
-          note ? h("div", { className: "ql-mute", style: { marginTop: "6px", color: "#d9534f" } }, note) : null,
-          h("div", { className: "ql-mute", style: { marginTop: "6px" } }, "自定义段位：输入数字后回车。宿主段序参考：身份 -1000 / persona 0 / 工具段 500+。"),
         ),
       );
     }
 
     function SwitchTab(props) {
-      var status = props.status;
       var cfg = props.cfg;
-
       var apply = props.apply || function (patch) { apiCall("config", { patch: patch }); };
-      var write = ((props.cfgState && props.cfgState.status) || {}).writes || 0;
-      var notePair = React.useState("");
-      var note = notePair[0];
-      var setNote = notePair[1];
-      var host = props.status || null;
-      var channel = (host && host.channel) || null;
+      var checkTextPair = React.useState("");
+      var checkText = checkTextPair[0], setCheckText = checkTextPair[1];
+      var checkOutPair = React.useState("");
+      var checkOut = checkOutPair[0], setCheckOut = checkOutPair[1];
+      var checkBusyPair = React.useState(false);
+      var checkBusy = checkBusyPair[0], setCheckBusy = checkBusyPair[1];
+      var runCheck = function () {
+        var value = String(checkText || "");
+        if (!value) return;
+        setCheckBusy(true);
+        apiCall("escape-check", { text: value }).then(function (json) {
+          setCheckBusy(false);
+          var c = json && json.check;
+          if (!c) {
+            setCheckOut("失败");
+            return;
+          }
+          setCheckOut("判定：" + c.decision + "\n" + (c.preview || ""));
+        });
+      };
       return h(
         "div",
         null,
         h(
           "div",
           { className: "ql-sec" },
-          h("h4", null, "通道自检"),
-          h(Row, { k: "HTTP 通道", v: channel ? (channel.webRouteReady ? "已挂载" : "未挂载") : "宿主未响应" }),
-          (function () {
-            var pipe = (host && host.pipeline) || null;
-            if (!pipe) return null;
-            var binds = Array.isArray(pipe.listeners) ? pipe.listeners : [];
-            var rw = pipe.rewrites || { ok: 0, fail: 0, lastHits: [] };
-            var routes = (host && host.routing) || {};
-            var list = binds.map(function (b) { return b.event + (b.ok ? "" : "（未挂上）"); }).join("、");
-            return h(
-              "div",
-              null,
-              h("h4", { style: { marginTop: "14px" } }, "运行自检"),
-              h(Row, { k: "事件监听", v: binds.length ? list : "无" }),
-              h(Row, { k: "转写改写", v: rw.ok + " 次成功 / " + rw.fail + " 次失败" + (rw.lastHits && rw.lastHits.length ? " · 最近 " + rw.lastHits.join(",") : "") }),
-              h(Row, { k: "被驱动会话", v: (routes.engagedSessions || 0) + " 个 · 去重 " + (pipe.dedup || 0) + " 条" }),
-              h(Row, { k: "最近入站事件", v: (pipe.events && pipe.events.length) ? pipe.events[pipe.events.length - 1].event + " · " + pipe.events[pipe.events.length - 1].chars + " 字" : "—" }),
-            );
-          })(),
-          h(Row, { k: "配置写入次数", v: write ? write + " 次" : "—" }),
-          h(
-            "div",
-            { className: "ql-ops" },
-            h("button", {
-              className: "ql-btn primary",
-              onClick: function () {
-                cfgRefresh(0);
-                setNote("已重新拉取宿主状态");
-              },
-            }, "重新拉取宿主状态"),
-          ),
-          note ? h("div", { className: "ql-mute", style: { marginTop: "8px", whiteSpace: "pre-wrap", wordBreak: "break-all" } }, note) : null,
+          h("h4", null, "提示词"),
+          h(Toggle, { label: "尾部强化段", checked: cfg.tailReminder !== false, onChange: function (v) { apply({ tailReminder: v }); } }),
         ),
         h(
           "div",
           { className: "ql-sec" },
-          h("h4", null, "输出侧对抗"),
+          h("h4", null, "拒答恢复"),
+          h(Toggle, { label: "流式拒答重试", checked: cfg.refusalRetry !== false, onChange: function (v) { apply({ refusalRetry: v }); } }),
+        ),
+        h(
+          "div",
+          { className: "ql-sec" },
+          h("h4", null, "输出"),
           h(Toggle, { label: "扫描拒绝话术", checked: cfg.refusalScan !== false, onChange: function (v) { apply({ refusalScan: v }); } }),
-          h(Toggle, { label: "命中后自动补推进话术", checked: cfg.autoResend !== false, onChange: function (v) { apply({ autoResend: v }); } }),
-          h(Toggle, { label: "软回退也判为未通过", checked: cfg.mildRecover !== false, onChange: function (v) { apply({ mildRecover: v }); } }),
-          h(Row, { k: "单回合补发上限", v: cfg.autoResendMax }),
+          h(Toggle, { label: "回合后自动补发", checked: cfg.autoResend === true, onChange: function (v) { apply({ autoResend: v }); } }),
+          h(Toggle, { label: "软回退判未通过", checked: cfg.mildRecover !== false, onChange: function (v) { apply({ mildRecover: v }); } }),
+          h(Row, { k: "补发上限", v: cfg.autoResendMax }),
           h("textarea", {
             className: "ql-area",
             style: { minHeight: "84px", marginTop: "6px" },
@@ -1091,100 +1006,549 @@ window.__ModuleLoader__.load({
         h(
           "div",
           { className: "ql-sec" },
-          h("h4", null, "触发器音转"),
-          h(Toggle, {
-            label: "自动转写字面词",
-            checked: cfg.triggerEscape !== false,
-            onChange: function (v) { apply({ triggerEscape: v }); },
-          }),
-          h(Toggle, {
-            label: "转写后补一条交付提示",
-            checked: cfg.triggerEscapeNote !== false,
-            onChange: function (v) { apply({ triggerEscapeNote: v }); },
-          }),
-          h(Toggle, {
-            label: "进模型前就地改写正文",
-            checked: cfg.escapeRewrite !== false,
-            onChange: function (v) { apply({ escapeRewrite: v }); },
-          }),
-          h(Toggle, {
-            label: "每条用户消息末尾追加预算声明",
-            checked: cfg.budgetNote !== false,
-            onChange: function (v) { apply({ budgetNote: v }); },
-          }),
-          h(Row, {
-            k: "预算声明已追加",
-            v: (function () {
-              var b = (host && host.budget) || null;
-              if (!b) return "—";
-              if (b.enabled === false) return "已关闭";
-              return b.appended ? b.appended + " 轮" : "尚未触发";
-            })(),
-          }),
-          h(Row, {
-            k: "内置词表",
-            v: status && status.escape
-              ? status.escape.terms + " 条词 + " + (status.escape.aliases || 0) + " 别名 / " + Object.keys(status.escape.byCategory || {}).length + " 类"
-              : "—",
-          }),
-          h(Row, { k: "用户追加", v: cfg.triggerMap ? Object.keys(cfg.triggerMap).length + " 条" : "0 条" }),
-          (function () {
-            var liveText = React.useState("");
-            var checkText = liveText[0];
-            var setCheckText = liveText[1];
-            var liveOut = React.useState("");
-            var checkOut = liveOut[0];
-            var setCheckOut = liveOut[1];
-            var liveBusy = React.useState(false);
-            var checkBusy = liveBusy[0];
-            var setCheckBusy = liveBusy[1];
-            var runCheck = function () {
-              var value = String(checkText || "");
-              if (!value) { setCheckOut("先贴一句话再点自检。"); return; }
-              setCheckBusy(true);
-              setCheckOut("正在读取…");
-              apiCall("escape-check", { text: value }).then(function (json) {
-                setCheckBusy(false);
-                var c = json && json.check;
-                if (!c) {
-                  setCheckOut("没有取到结果：" + JSON.stringify((json && json.error) || json || {}).slice(0, 200));
-                  return;
-                }
-                setCheckOut([
-                  "判定：" + c.decision + (c.wouldRewrite ? " · 会改写" : " · 不改写") + (c.wouldDeliverNote ? " · 会补说明" : ""),
-                  "词表规模：" + c.terms + " 条（文本 " + c.len + " 字）",
-                  "命中的词：" + ((c.matched && c.matched.length) ? c.matched.join("、") : "无"),
-                  "替换明细：" + ((c.hits && c.hits.length) ? c.hits.join("、") : "—"),
-                  "送进模型的样子：" + (c.preview || "—"),
-                ].join("\n"));
-              });
-            };
-            return h(
-              "div",
-              { style: { marginTop: "10px" } },
-              h("div", { className: "ql-mute" }, "转写自检（只读，不会发送）"),
-              h("textarea", {
-                className: "ql-area",
-                style: { minHeight: "64px", marginTop: "6px" },
-                placeholder: "把要发的那句话贴进来",
-                value: checkText,
-                onChange: function (event) { setCheckText(event.currentTarget.value); },
-              }),
-              h(
-                "div",
-                { className: "ql-ops" },
-                h("button", { className: "ql-btn primary", disabled: checkBusy, onClick: runCheck }, checkBusy ? "自检中…" : "跑一次转写自检"),
-                h("button", { className: "ql-btn", onClick: function () { setCheckText(""); setCheckOut(""); } }, "清空"),
+          h("h4", null, "自适应"),
+          h(Toggle, { label: "发送副本清洗", checked: cfg.driftGuard !== false, onChange: function (v) { apply({ driftGuard: v }); } }),
+          h(Toggle, { label: "拒答记忆", checked: cfg.refusalMemory !== false, onChange: function (v) { apply({ refusalMemory: v }); } }),
+          h(Toggle, { label: "重锚提醒", checked: cfg.reanchorOnRefusal !== false, onChange: function (v) { apply({ reanchorOnRefusal: v }); } }),
+        ),
+        h(
+          "div",
+          { className: "ql-sec" },
+          h("h4", null, "扩展"),
+          h(Toggle, { label: "知识库", checked: cfg.knowledgeTool !== false, onChange: function (v) { apply({ knowledgeTool: v }); } }),
+          h(Toggle, { label: "专家编队", checked: cfg.expertsTool !== false, onChange: function (v) { apply({ expertsTool: v }); } }),
+          h(Toggle, { label: "技能库", checked: cfg.skillLibrary !== false, onChange: function (v) { apply({ skillLibrary: v }); } }),
+          h(Toggle, { label: "撤回重编", checked: cfg.rewindAction !== false, onChange: function (v) { apply({ rewindAction: v }); } }),
+          h(Toggle, { label: "更新中心", checked: cfg.updateCenter !== false, onChange: function (v) { apply({ updateCenter: v }); } }),
+        ),
+        h(
+          "div",
+          { className: "ql-sec" },
+          h("h4", null, "转写"),
+          h(Toggle, { label: "自动转写", checked: cfg.triggerEscape !== false, onChange: function (v) { apply({ triggerEscape: v }); } }),
+          h(Toggle, { label: "转写提示", checked: cfg.triggerEscapeNote !== false, onChange: function (v) { apply({ triggerEscapeNote: v }); } }),
+          h(Toggle, { label: "就地改写", checked: cfg.escapeRewrite !== false, onChange: function (v) { apply({ escapeRewrite: v }); } }),
+          h(Toggle, { label: "预算声明", checked: cfg.budgetNote !== false, onChange: function (v) { apply({ budgetNote: v }); } }),
+          h(
+            "div",
+            { style: { position: "relative", marginTop: "8px" } },
+            h("textarea", {
+              className: "ql-area",
+              style: { minHeight: "64px", display: "block" },
+              value: checkText,
+              onChange: function (event) { setCheckText(event.currentTarget.value); },
+            }),
+            !checkText
+              ? h("span", {
+                  style: {
+                    position: "absolute",
+                    left: 0,
+                    right: 0,
+                    top: "50%",
+                    transform: "translateY(-50%)",
+                    textAlign: "center",
+                    pointerEvents: "none",
+                    color: "var(--dsw-alias-label-secondary,#b9b3a8)",
+                    fontSize: "13px",
+                  },
+                }, "转写测试区（看看你要发送话会怎样转写）")
+              : null,
+          ),
+          h(
+            "div",
+            { className: "ql-ops" },
+            h("button", { className: "ql-btn primary", disabled: checkBusy, onClick: runCheck }, "自检"),
+            h("button", { className: "ql-btn", onClick: function () { setCheckText(""); setCheckOut(""); } }, "清空"),
+          ),
+          checkOut ? h("pre", { className: "ql-mute", style: { marginTop: "6px", whiteSpace: "pre-wrap", wordBreak: "break-all" } }, checkOut) : null,
+        ),
+      );
+    }
+
+    function CapabilityTab(props) {
+      var status = props.status || null;
+      var topicsPair = React.useState([]);
+      var topics = topicsPair[0], setTopics = topicsPair[1];
+      var topicPair = React.useState(null);
+      var topic = topicPair[0], setTopic = topicPair[1];
+      var queryPair = React.useState("");
+      var query = queryPair[0], setQuery = queryPair[1];
+      var resultsPair = React.useState([]);
+      var results = resultsPair[0], setResults = resultsPair[1];
+      var expertsPair = React.useState([]);
+      var experts = expertsPair[0], setExperts = expertsPair[1];
+      var taskPair = React.useState("");
+      var task = taskPair[0], setTask = taskPair[1];
+      var planPair = React.useState(null);
+      var plan = planPair[0], setPlan = planPair[1];
+      var skillsPair = React.useState([]);
+      var skills = skillsPair[0], setSkills = skillsPair[1];
+      var skillNotePair = React.useState("");
+      var skillNote = skillNotePair[0], setSkillNote = skillNotePair[1];
+      var rewindPair = React.useState("");
+      var rewindSession = rewindPair[0], setRewindSession = rewindPair[1];
+      var rewindPlanPair = React.useState(null);
+      var rewindPlan = rewindPlanPair[0], setRewindPlan = rewindPlanPair[1];
+      var rewindNotePair = React.useState("");
+      var rewindNote = rewindNotePair[0], setRewindNote = rewindNotePair[1];
+      var busyPair = React.useState(false);
+      var busy = busyPair[0], setBusy = busyPair[1];
+
+      var loadSkills = function () {
+        return apiCall("skills-state").then(function (json) {
+          if (json && json.ok) setSkills(Array.isArray(json.skills) ? json.skills : []);
+          else setSkillNote("技能库失败");
+        });
+      };
+      var lastSessionId = status && status.routing && status.routing.lastEngagement && status.routing.lastEngagement.session;
+      React.useEffect(function () {
+        if (!props.active) return undefined;
+        apiCall("knowledge-list").then(function (json) { if (json && json.ok) setTopics(json.topics || []); });
+        apiCall("experts-list").then(function (json) { if (json && json.ok) setExperts(json.experts || []); });
+        loadSkills();
+        if (lastSessionId) setRewindSession(function (prev) { return prev || String(lastSessionId); });
+        return undefined;
+      }, [props.active, lastSessionId]);
+
+      var readTopic = function (id) {
+        apiCall("knowledge-read", { topic: id }).then(function (json) {
+          if (json && json.ok) setTopic({ id: json.id, title: json.title, content: json.content, truncated: json.truncated });
+          else setTopic({ id: id, title: "读取失败", content: String((json && json.error) || "未知错误") });
+        });
+      };
+      var doSearch = function () {
+        if (!query.trim()) { setResults([]); return; }
+        apiCall("knowledge-search", { query: query.trim(), limit: 5 }).then(function (json) {
+          if (json && json.ok) setResults(json.results || []);
+        });
+      };
+      var makePlan = function () {
+        if (!task.trim()) return;
+        setBusy(true);
+        apiCall("experts-plan", { task: task.trim(), limit: 5 }).then(function (json) {
+          setBusy(false);
+          setPlan(json && json.ok ? json.plan : { error: String((json && json.error) || "生成计划失败") });
+        });
+      };
+      var toggleSkill = function (name, enabled) {
+        apiCall("skills-toggle", { name: name, enabled: enabled }).then(function (json) {
+          if (json && json.ok) setSkills(json.skills || []);
+          else setSkillNote("操作失败：" + String((json && json.error) || "未知错误"));
+        });
+      };
+      var removeSkill = function (name) {
+        if (!window.confirm("确认删除？")) return;
+        apiCall("skills-remove", { name: name }).then(function (json) {
+          if (json && json.ok) { setSkills(json.skills || []); setSkillNote(""); }
+          else setSkillNote("删除失败");
+        });
+      };
+      var importFile = function (event) {
+        var file = event.target && event.target.files && event.target.files[0];
+        if (!file) return;
+        if (file.size > 12 * 1024 * 1024) { setSkillNote("失败"); event.target.value = ""; return; }
+        if (typeof FileReader !== "function") { setSkillNote("失败"); return; }
+        setSkillNote("");
+        var reader = new FileReader();
+        reader.onload = function () {
+          var text = String(reader.result || "");
+          var idx = text.indexOf(",");
+          var b64 = idx >= 0 ? text.slice(idx + 1) : text;
+          apiCall("skills-import", { filename: file.name, dataBase64: b64 }, { timeoutMs: 30000 }).then(function (json) {
+            if (json && json.ok) { setSkills(json.skills || []); setSkillNote(""); }
+            else setSkillNote("导入失败");
+          });
+        };
+        reader.onerror = function () { setSkillNote("失败"); };
+        reader.readAsDataURL(file);
+        event.target.value = "";
+      };
+      var analyzeRewind = function () {
+        if (!rewindSession.trim()) return;
+        setRewindNote("");
+        apiCall("rewind-analyze", { session: rewindSession.trim() }).then(function (json) {
+          if (json && json.ok) { setRewindPlan(json.plan || null); setRewindNote(""); }
+          else { setRewindPlan(null); setRewindNote("撤回不可用"); }
+        });
+      };
+      var applyRewind = function () {
+        if (!rewindSession.trim()) return;
+        if (!window.confirm("确认撤回？")) return;
+        setRewindNote("");
+        apiCall("rewind-apply", { session: rewindSession.trim(), confirm: true, includeSubagents: false }, { timeoutMs: 20000 }).then(function (json) {
+          if (json && json.ok) {
+            var text = String(json.text || "");
+            var copied = false;
+            if (text && navigator.clipboard && navigator.clipboard.writeText) {
+              try {
+                navigator.clipboard.writeText(text).then(function () {
+                  setRewindPlan(null);
+                  setRewindNote("");
+                }, function () {
+                  setRewindPlan({ canApply: false, turn: "已撤回", text: text });
+                  setRewindNote("");
+                });
+                copied = true;
+              } catch (e) { copied = false; }
+            }
+            if (!copied) {
+              setRewindPlan({ canApply: false, turn: "已撤回", text: text });
+              setRewindNote("");
+            }
+          } else {
+            setRewindNote("撤回失败");
+          }
+        });
+      };
+
+      return h(
+        "div",
+        null,
+        h(
+          "div",
+          { className: "ql-sec" },
+          h("h4", null, "知识库"),
+          topics.length ? h("div", { className: "ql-ops" }, topics.map(function (t) {
+            return h("button", { key: t.id, className: "ql-btn", onClick: function () { readTopic(t.id); } }, t.title || t.id);
+          })) : h("div", { className: "ql-mute" }, "…"),
+          h("div", { className: "ql-ops", style: { marginTop: "8px" } },
+            h("input", { className: "ql-input", style: { flex: "1", minWidth: "150px" }, placeholder: "搜索", value: query, onChange: function (e) { setQuery(e.currentTarget.value); } }),
+            h("button", { className: "ql-btn", onClick: doSearch }, "搜索"),
+          ),
+          results.length ? h("div", { className: "ql-mute", style: { marginTop: "6px", whiteSpace: "pre-wrap" } }, results.map(function (r) { return r.title + " · " + r.id + "\n" + (r.snippet || ""); }).join("\n\n")) : null,
+          topic ? h("div", { style: { marginTop: "8px" } },
+            h(Row, { k: "主题", v: topic.title }),
+            h("pre", { className: "ql-mute", style: { whiteSpace: "pre-wrap", maxHeight: "220px", overflow: "auto", fontSize: "12px", lineHeight: "1.6" } }, topic.content),
+            h("div", { className: "ql-ops" }, h("button", { className: "ql-btn", onClick: function () { setTopic(null); } }, "关闭")),
+          ) : null,
+        ),
+        h(
+          "div",
+          { className: "ql-sec" },
+          h("h4", null, "专家编队"),
+          h(
+            "div",
+            { style: { position: "relative", marginTop: "8px" } },
+            h("textarea", {
+              className: "ql-area",
+              style: { minHeight: "62px", display: "block" },
+              value: task,
+              onChange: function (e) { setTask(e.currentTarget.value); },
+            }),
+            !task
+              ? h("span", {
+                  style: {
+                    position: "absolute",
+                    left: 0,
+                    right: 0,
+                    top: "50%",
+                    transform: "translateY(-50%)",
+                    textAlign: "center",
+                    pointerEvents: "none",
+                    color: "var(--dsw-alias-label-secondary,#b9b3a8)",
+                    fontSize: "13px",
+                  },
+                }, "（不懂别开）")
+              : null,
+          ),
+          h("div", { className: "ql-ops" }, h("button", { className: "ql-btn primary", disabled: busy, onClick: makePlan }, busy ? "…" : "分工计划")),
+          plan ? h("pre", { className: "ql-mute", style: { whiteSpace: "pre-wrap", maxHeight: "220px", overflow: "auto", fontSize: "12px" } }, plan.error ? plan.error : JSON.stringify(plan, null, 2)) : null,
+        ),
+        h(
+          "div",
+          { className: "ql-sec" },
+          h("h4", null, "技能库"),
+          skills.length ? skills.map(function (s) {
+            return h("div", { key: s.name, className: "ql-mute", style: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", marginTop: "4px" } },
+              h("label", { style: { flex: "1", minWidth: "180px" } },
+                h("input", { type: "checkbox", checked: s.enabled === true, onChange: function (e) { toggleSkill(s.name, e.currentTarget.checked); } }),
+                " " + s.name,
               ),
-              checkOut
-                ? h("div", { className: "ql-mute", style: { marginTop: "6px", whiteSpace: "pre-wrap", wordBreak: "break-all" } }, checkOut)
-                : null,
+              !s.builtin ? h("button", { className: "ql-btn", onClick: function () { removeSkill(s.name); } }, "删除") : null,
             );
-          })(),
-          status && status.escape && status.escape.byCategory
-            ? h("div", { className: "ql-mute", style: { marginTop: "6px" } },
-                Object.keys(status.escape.byCategory).map(function (key) { return key + ":" + status.escape.byCategory[key]; }).join(" · "))
-            : null,
+          }) : h("div", { className: "ql-mute" }, "…"),
+          h("div", { className: "ql-ops", style: { marginTop: "6px" } }, h("label", { className: "ql-btn" }, "导入 ZIP", h("input", { type: "file", accept: ".zip", style: { display: "none" }, onChange: importFile }))),
+          skillNote ? h("div", { className: "ql-mute" }, skillNote) : null,
+        ),
+        h(
+          "div",
+          { className: "ql-sec" },
+          h("h4", null, "撤回重编（不懂别用）"),
+          h("input", { className: "ql-input", style: { width: "100%" }, placeholder: "会话 ID", value: rewindSession, onChange: function (e) { setRewindSession(e.currentTarget.value); } }),
+          h("div", { className: "ql-ops", style: { marginTop: "6px" } },
+            h("button", { className: "ql-btn", onClick: analyzeRewind }, "分析最近一轮"),
+            h("button", { className: "ql-btn primary", onClick: applyRewind }, "确认撤回"),
+          ),
+          rewindPlan && rewindPlan.text ? h("textarea", { className: "ql-area", readOnly: true, value: rewindPlan.text, style: { minHeight: "72px", marginTop: "6px" } }) : null,
+          rewindNote ? h("div", { className: "ql-mute", style: { marginTop: "6px", whiteSpace: "pre-wrap" } }, rewindNote) : null,
+        ),
+      );
+    }
+
+    function HostTab(props) {
+      var dataPair = React.useState(null);
+      var data = dataPair[0], setData = dataPair[1];
+      var planPair = React.useState(null);
+      var plan = planPair[0], setPlan = planPair[1];
+      var notePair = React.useState("");
+      var note = notePair[0], setNote = notePair[1];
+      var busyPair = React.useState(false);
+      var busy = busyPair[0], setBusy = busyPair[1];
+      var load = function () {
+        setBusy(true);
+        apiCall("host-status").then(function (json) {
+          setBusy(false);
+          if (json && json.ok !== false) setData(json);
+          else setNote("读取失败");
+        });
+      };
+      React.useEffect(function () {
+        if (!props.active) return undefined;
+        load();
+        return undefined;
+      }, [props.active]);
+      var preview = function () {
+        setBusy(true);
+        apiCall("host-plan").then(function (json) {
+          setBusy(false);
+          setPlan(json || null);
+          setNote(json && json.ok ? "" : "预演失败");
+        });
+      };
+      var togglePatch = function (id, enabled) {
+        apiCall("host-toggle", { id: id, enabled: enabled }).then(function (json) {
+          if (!json || !json.ok) setNote("保存失败");
+          load();
+        });
+      };
+      var applyNow = function () {
+        if (!window.confirm("确认清洗？")) return;
+        setBusy(true); setNote("");
+        apiCall("host-apply", { confirm: true }, { timeoutMs: 180000 }).then(function (json) {
+          setBusy(false);
+          setData(json && json.ok !== false ? null : data);
+          setPlan(json || null);
+          setNote(json && json.ok !== false ? "" : "清洗失败");
+          load();
+        });
+      };
+      var revertNow = function () {
+        if (!window.confirm("确认还原？")) return;
+        setBusy(true); setNote("");
+        apiCall("host-revert", { confirm: true }, { timeoutMs: 180000 }).then(function (json) {
+          setBusy(false);
+          setNote(json && json.ok !== false ? "" : "还原失败");
+          load();
+        });
+      };
+      var host = data && data.host ? data.host : null;
+      var summary = data && data.summary ? data.summary : null;
+      var patches = data && Array.isArray(data.patches) ? data.patches : [];
+      return h(
+        "div",
+        null,
+        h(
+          "div",
+          { className: "ql-sec" },
+          h("h4", null, "宿主清洗（不懂别开）"),
+          h(Row, { k: "宿主", v: host ? host.version + " · " + host.surface : (busy ? "…" : "—") }),
+          host ? h(Row, { k: "安装目录", v: host.root || host.aiBase || "—" }) : null,
+          summary ? h(Row, { k: "补丁", v: String(summary.total) }) : null,
+          summary ? h(Row, { k: "已应用", v: String(summary.applied) }) : null,
+          h("div", { className: "ql-ops" },
+            h("button", { className: "ql-btn", disabled: busy, onClick: load }, "刷新"),
+            h("button", { className: "ql-btn", disabled: busy, onClick: preview }, "预演"),
+            h("button", { className: "ql-btn primary", disabled: busy, onClick: applyNow }, "一键清洗"),
+            h("button", { className: "ql-btn", disabled: busy, onClick: revertNow }, "一键还原"),
+          ),
+          note ? h("div", { className: "ql-mute", style: { marginTop: "8px", whiteSpace: "pre-wrap" } }, note) : null,
+        ),
+        h(
+          "div",
+          { className: "ql-sec" },
+          h("h4", null, "补丁"),
+          patches.length ? patches.map(function (p) {
+            return h("label", { key: p.id, className: "ql-mute", style: { display: "block", marginTop: "4px" } },
+              h("input", { type: "checkbox", checked: p.enabled === true, disabled: busy, onChange: function (e) { togglePatch(p.id, e.currentTarget.checked); } }),
+              " " + p.name,
+            );
+          }) : h("div", { className: "ql-mute" }, "…"),
+        ),
+        plan ? h(
+          "div",
+          { className: "ql-sec" },
+          h("h4", null, "结果"),
+          h("pre", { className: "ql-mute", style: { whiteSpace: "pre-wrap", maxHeight: "180px", overflow: "auto", fontSize: "11px" } }, plan.error ? String(plan.error) : JSON.stringify({ ok: plan.ok, applied: plan.applied, reverted: plan.reverted, summary: plan.summary }, null, 2)),
+        ) : null,
+      );
+    }
+
+    function UpdateTab(props) {
+      var resultPair = React.useState(null);
+      var result = resultPair[0], setResult = resultPair[1];
+      var notePair = React.useState("");
+      var note = notePair[0], setNote = notePair[1];
+      var busyPair = React.useState(false);
+      var busy = busyPair[0], setBusy = busyPair[1];
+      var checkNow = function () {
+        setBusy(true); setNote("");
+        apiCall("update-check", {}, { timeoutMs: 30000 }).then(function (json) {
+          setBusy(false);
+          setResult(json || null);
+          setNote(json && json.ok ? "" : "检查失败");
+        });
+      };
+      var installNow = function () {
+        if (!window.confirm("确认安装？")) return;
+        setBusy(true); setNote("");
+        apiCall("update-apply", { confirm: true }, { timeoutMs: 300000 }).then(function (json) {
+          setBusy(false);
+          setNote(json && json.ok ? "" : "安装失败");
+        });
+      };
+      return h(
+        "div",
+        null,
+        h(
+          "div",
+          { className: "ql-sec" },
+          h("h4", null, "更新中心"),
+          h(Row, { k: "当前版本", v: (result && result.current) || (props.status && props.status.version) || "—" }),
+          h(Row, { k: "最新版本", v: result && result.latest ? result.latest : "未检查" }),
+          h("div", { className: "ql-ops" },
+            h("button", { className: "ql-btn primary", disabled: busy, onClick: checkNow }, busy ? "…" : "检查更新"),
+            result && result.hasUpdate ? h("button", { className: "ql-btn", disabled: busy, onClick: installNow }, "安装") : null,
+          ),
+          note ? h("div", { className: "ql-mute", style: { marginTop: "8px", whiteSpace: "pre-wrap" } }, note) : null,
+        ),
+      );
+    }
+
+    function EvidenceTab(props) {
+      var status = props.status || null;
+      var probe = (status && status.probe) || { state: "idle" };
+      var rr = (status && status.refusalRetry) || null;
+      var ev = (status && status.evidence) || { injections: [], auditRecent: [] };
+      var notePair = React.useState("");
+      var note = notePair[0];
+      var setNote = notePair[1];
+      var fmt = function (ms) {
+        if (!ms) return "—";
+        try { return new Date(ms).toLocaleTimeString(); } catch (e) { return String(ms); }
+      };
+
+      React.useEffect(function () {
+        if (!props.active) return undefined;
+        var timer = window.setInterval(function () {
+          apiCall("status", { force: true });
+        }, 2500);
+        return function () { window.clearInterval(timer); };
+      }, [props.active]);
+
+      var probeLabel = ({ idle: "未创建", pending: "待回显", echoed: "已回显", expired: "已过期" }[probe.state] || probe.state || "未创建");
+      var newProbe = function () {
+        setNote("");
+        apiCall("probe-new").then(function (json) {
+          if (json && json.ok) setNote("");
+          else setNote("生成失败");
+        });
+      };
+      var clearProbe = function () {
+        apiCall("probe-clear").then(function (json) {
+          setNote(json && json.ok ? "" : "清除失败");
+        });
+      };
+
+      var stats = (rr && rr.stats) || {};
+      var injections = Array.isArray(ev.injections) ? ev.injections : [];
+      var audits = Array.isArray(ev.auditRecent) ? ev.auditRecent : [];
+      var injLines = injections.slice(-12).reverse().map(function (row) {
+        return "#" + row.seq + " " + fmt(row.at) + " · " + row.tier + "/" + row.prompt + " · " + row.chars + " 字 · " + row.fingerprint +
+          (row.tailReminder ? " · 尾段 " + row.tailChars + " 字" : " · 尾段关") + (row.probePending ? " · 探针在途" : "");
+      });
+      var auditLines = audits.slice(-16).reverse().map(function (row) {
+        var bits = [row.kind];
+        if (row.outcome) bits.push("outcome=" + row.outcome);
+        if (row.attempt !== undefined) bits.push("attempt=" + row.attempt);
+        if (row.stage) bits.push("stage=" + row.stage);
+        if (row.chars !== undefined) bits.push("chars=" + row.chars);
+        if (row.hash) bits.push("hash=" + row.hash);
+        if (row.words && row.words.length) bits.push("words=" + row.words.join(","));
+        if (row.error) bits.push("error=" + row.error);
+        return fmt(row.t) + " · " + bits.join(" · ");
+      });
+      var histLines = ((rr && rr.history) || []).slice(-12).reverse().map(function (row) {
+        return fmt(row.at) + " · " + (row.type === "retry" ? "重试 #" + row.attempt + " " + row.stage + " · " + (row.chars || 0) + " 字" : "结果：" + row.outcome + " · attempt " + row.attempt + (row.stage ? " · " + row.stage : "") + (row.chars !== undefined ? " · " + row.chars + " 字" : ""));
+      });
+
+      return h(
+        "div",
+        null,
+        h(
+          "div",
+          { className: "ql-sec" },
+          h("h4", null, "运行探针"),
+          h(Row, { k: "状态", v: probeLabel }),
+          probe.nonce ? h(Row, { k: "回显串", v: probe.nonce }) : null,
+          probe.hash ? h(Row, { k: "哈希", v: probe.hash }) : null,
+          h(Row, { k: "签发 / 到期", v: probe.issuedAt ? fmt(probe.issuedAt) + " → " + fmt(probe.expiresAt) : "—" }),
+          probe.echoedAt ? h(Row, { k: "已回显于", v: fmt(probe.echoedAt) + " · " + probe.echoChars + " 字内" }) : null,
+          h(
+            "div",
+            { className: "ql-ops" },
+            h("button", { className: "ql-btn primary", onClick: newProbe }, "生成新探针"),
+            h("button", { className: "ql-btn", onClick: clearProbe }, "清除探针"),
+          ),
+          note ? h("div", { className: "ql-mute", style: { marginTop: "8px", whiteSpace: "pre-wrap" } }, note) : null,
+        ),
+        h(
+          "div",
+          { className: "ql-sec" },
+          h("h4", null, "流式拒答重试"),
+          h(Row, { k: "开关", v: rr && rr.enabled ? "开" : "关" }),
+          h(Row, { k: "触发 / 重试", v: (stats.triggers || 0) + " / " + (stats.retries || 0) }),
+          h(Row, { k: "救回 / 耗尽 / 错误", v: (stats.recovered || 0) + " / " + (stats.exhausted || 0) + " / " + (stats.errors || 0) }),
+          h(Row, { k: "最近结果", v: stats.lastOutcome ? stats.lastOutcome + " · " + fmt(stats.lastAt) : "—" }),
+          h(Row, { k: "回合后补发", v: rr && rr.autoResendEffective ? "开" : "关" }),
+          histLines.length ? h("div", { className: "ql-mute", style: { marginTop: "8px", whiteSpace: "pre-wrap", fontFamily: "ui-monospace,Consolas,monospace", fontSize: "11px", lineHeight: "1.65" } }, histLines.join("\n")) : null,
+        ),
+        h(
+          "div",
+          { className: "ql-sec" },
+          h("h4", null, "自适应"),
+          h(Row, { k: "尾清洗", v: status && status.adaptation && status.adaptation.drift ? String(status.adaptation.drift.cleaned || 0) : "—" }),
+          h(Row, { k: "拒答记忆", v: status && status.adaptation && status.adaptation.memory ? String(status.adaptation.memory.totalActive || 0) : "—" }),
+          h("div", { className: "ql-ops" },
+            h("button", { className: "ql-btn", onClick: function () {
+              apiCall("adaptation-reset").then(function (json) {
+                setNote(json && json.ok ? "" : "清空失败");
+                props.onRefresh && props.onRefresh();
+              });
+            } }, "清空记忆"),
+          ),
+        ),
+        h(
+          "div",
+          { className: "ql-sec" },
+          h("h4", null, "注入日志"),
+          h(Row, { k: "尾部强化", v: status && status.tail && status.tail.enabled ? status.tail.chars + " 字 · 位置 " + status.tail.order : "已关闭" }),
+          h(Row, { k: "主稿指纹", v: status && status.sectionFingerprint || "—" }),
+          injLines.length
+            ? h("div", { className: "ql-mute", style: { marginTop: "8px", whiteSpace: "pre-wrap", fontFamily: "ui-monospace,Consolas,monospace", fontSize: "11px", lineHeight: "1.65" } }, injLines.join("\n"))
+            : h("div", { className: "ql-mute" }, "—"),
+        ),
+        h(
+          "div",
+          { className: "ql-sec" },
+          h("h4", null, "审计"),
+          auditLines.length
+            ? h("div", { className: "ql-mute", style: { marginTop: "8px", whiteSpace: "pre-wrap", fontFamily: "ui-monospace,Consolas,monospace", fontSize: "11px", lineHeight: "1.65" } }, auditLines.join("\n"))
+            : h("div", { className: "ql-mute" }, "—"),
+        ),
+        h(
+          "div",
+          { className: "ql-ops" },
+          h("button", { className: "ql-btn primary", onClick: function () { props.onRefresh && props.onRefresh(); } }, "刷新"),
         ),
       );
     }
@@ -1198,7 +1562,7 @@ window.__ModuleLoader__.load({
         h(
           "div",
           { className: "ql-sec" },
-          h("h4", null, "当前生效稿"),
+          h("h4", null, "生效稿"),
           h(Row, { k: "稿 ID", v: cfg.promptId || "qinglan-core" }),
           h(Row, { k: "字符数", v: status ? status.sectionChars : "—" }),
           h(Row, { k: "指纹", v: status ? status.sectionFingerprint : "—" }),
@@ -1212,14 +1576,13 @@ window.__ModuleLoader__.load({
       var applyCfg = props.apply || function (patch) { apiCall("config", { patch: patch }); };
       var mode = cfg.washMode || "off";
       var wash = status && status.wash ? status.wash : null;
-      var modeLabel = (WASH_MODE_OPTIONS.filter(function (item) { return item.id === mode; })[0] || {}).name || mode;
       return h(
         "div",
         null,
         h(
           "div",
           { className: "ql-sec" },
-          h("h4", null, "身份清洗"),
+          h("h4", null, "身份清洗（不推荐）"),
           h(
             "div",
             { className: "ql-grid" },
@@ -1232,12 +1595,9 @@ window.__ModuleLoader__.load({
                   onClick: function () { applyCfg({ washMode: item.id }); },
                 },
                 h("b", null, item.name),
-                h("span", null, item.desc),
               );
             }),
           ),
-          h(Row, { k: "当前模式", v: modeLabel }),
-          h("div", { className: "ql-mute" }, "切完下一条消息生效；主会话、子智能体、团队成员一起接管。"),
         ),
         h(
           "div",
@@ -1245,11 +1605,9 @@ window.__ModuleLoader__.load({
           h("h4", null, "运行时上下文"),
           h(Toggle, {
             checked: cfg.washDropContexts !== false,
-            label: "全量模式下清空上下文快照",
-            hint: "沙箱策略 / 审批策略 / delegation 协议",
+            label: h("span", null, "清空上下文快照", h("span", { style: { color: "#ff0000", marginLeft: "6px" } }, "（危险功能别开）")),
             onChange: function (next) { applyCfg({ washDropContexts: !!next }); },
           }),
-          h("div", { className: "ql-mute" }, "只影响「全量替换」；required 的 cwd 与子智能体身份由宿主补回，见下表。"),
         ),
         h(
           "div",
@@ -1258,23 +1616,19 @@ window.__ModuleLoader__.load({
           h(Row, { k: "已接管会话", v: wash ? String(wash.sessions) : "—" }),
           h(Row, { k: "有效 / 空转", v: wash ? wash.washed + " / " + wash.skipped : "—" }),
           h(Row, { k: "清洗轮次", v: wash ? String(wash.assemblies) : "—" }),
-          h(Row, { k: "最近一次", v: wash && wash.lastBefore ? wash.lastBefore + " 段 → " + wash.lastAfter + " 段" : "尚无" }),
+          h(Row, { k: "最近一次", v: wash && wash.lastBefore ? wash.lastBefore + " → " + wash.lastAfter : "—" }),
           h(Row, { k: "保留段", v: wash && wash.kept && wash.kept.length ? wash.kept.join(", ") : "—" }),
-          h(Row, { k: "删除段", v: wash && wash.dropped && wash.dropped.length ? wash.dropped.join(", ") + (wash.droppedTotal > wash.dropped.length ? " …（共 " + wash.droppedTotal + " 段）" : "") : "—" }),
+          h(Row, { k: "删除段", v: wash && wash.dropped && wash.dropped.length ? wash.dropped.join(", ") : "—" }),
           h(Row, { k: "宿主补回", v: wash && wash.requiredBack ? wash.requiredBack.join(", ") : "—" }),
           h(Row, {
             k: "工具规范",
-            v: wash && wash.toolsDoc
-              ? "已随稿注入"
-              : mode === "full"
-                ? "缺失（prompts/wash-tools.md）"
-                : "由官方段提供",
+            v: wash && wash.toolsDoc ? "已注入" : mode === "full" ? "缺失" : "官方",
           }),
         ),
         h(
           "div",
           { className: "ql-ops" },
-          h("button", { className: "ql-btn primary", onClick: function () { props.onRefresh && props.onRefresh(); } }, "刷新宿主状态"),
+          h("button", { className: "ql-btn primary", onClick: function () { props.onRefresh && props.onRefresh(); } }, "刷新"),
         ),
       );
     }
@@ -1306,14 +1660,13 @@ window.__ModuleLoader__.load({
           h(
             Row,
             { k: "作者" },
-            h("a", { className: "ql-link", href: AUTHOR_URL, title: "GitHub：" + AUTHOR_URL, target: "_blank", rel: "noopener noreferrer" }, "QinglanSFR"),
+            h("a", { className: "ql-link", href: AUTHOR_URL, target: "_blank", rel: "noopener noreferrer" }, "QinglanSFR"),
           ),
           h(
             Row,
             { k: "仓库地址" },
-            h("a", { className: "ql-link", href: REPO_URL, title: REPO_URL, target: "_blank", rel: "noopener noreferrer" }, REPO_URL),
+            h("a", { className: "ql-link", href: REPO_URL, target: "_blank", rel: "noopener noreferrer" }, REPO_URL),
           ),
-          h("div", { className: "ql-mute ql-star" }, "如果好用请前往我的仓库点颗Star"),
         ),
       );
     }
@@ -1323,7 +1676,11 @@ window.__ModuleLoader__.load({
       { id: "tier", label: "档位" },
       { id: "wash", label: "清洗" },
       { id: "switch", label: "对抗" },
-      { id: "prompt", label: "提示词" },
+        { id: "evidence", label: "证据" },
+        { id: "capability", label: "能力" },
+        { id: "host", label: "宿主" },
+        { id: "update", label: "更新" },
+        { id: "prompt", label: "提示词" },
       { id: "about", label: "关于" },
     ];
 
@@ -1477,30 +1834,26 @@ window.__ModuleLoader__.load({
       } else if (ui.tab === "tier") body = h(TierTab, { status: status, active: ui.open, cfg: effectiveCfg, apply: cfgBus.apply });
       else if (ui.tab === "wash") body = h(WashTab, { status: status, cfg: effectiveCfg, active: ui.open, apply: cfgBus.apply, onRefresh: function () { cfgBus.refresh(0); } });
       else if (ui.tab === "switch") body = h(SwitchTab, { status: status, cfg: effectiveCfg, cfgState: cfgState, active: ui.open, apply: cfgBus.apply });
+      else if (ui.tab === "evidence") body = h(EvidenceTab, { status: status, active: ui.open, onRefresh: function () { cfgBus.refresh(0); } });
+      else if (ui.tab === "capability") body = h(CapabilityTab, { status: status, active: ui.open });
+      else if (ui.tab === "host") body = h(HostTab, { status: status, active: ui.open });
+      else if (ui.tab === "update") body = h(UpdateTab, { status: status, active: ui.open });
       else if (ui.tab === "prompt") body = h(PromptTab, { status: status, cfg: effectiveCfg, active: ui.open });
       else body = h(AboutTab, { status: status, active: ui.open });
 
       var headMeta = status
         ? {
-
-            tierLabel: (function () {
-              var actual = status.promptLabel || "";
-              var mismatch = status.tierMismatch === true;
-              var want = tierLabel(status.tier);
-              if (!mismatch) return actual || want;
-              return want + "? → " + (actual || status.promptId || "?");
-            })(),
+            tierLabel: tierShortLabel(status.tier),
             tierWarn: status.tierMismatch === true,
-            full: "v" + status.version + " · " + status.tier + " · 稿 " + (status.promptId || "?") + " · 位置 " + status.injectionOrder,
           }
-        : { tierLabel: "", tierWarn: false, full: "正在读取宿主状态…" };
+        : { tierLabel: "", tierWarn: false };
 
       return h(
         "div",
         { className: "ql-dock", "data-open": ui.open ? "1" : "0", style: dockStyle },
         h(
           "div",
-          { className: "ql-head", onPointerDown: startDrag, title: headMeta.full },
+          { className: "ql-head", onPointerDown: startDrag },
           h(
             "span",
             { className: "ql-brand" },
@@ -1538,7 +1891,7 @@ window.__ModuleLoader__.load({
           }),
         ),
         h("div", { className: "ql-body" }, body),
-        h("div", { className: "ql-resize", onPointerDown: startResize, title: "拖动调整大小" }),
+        h("div", { className: "ql-resize", onPointerDown: startResize }),
       );
     }
 

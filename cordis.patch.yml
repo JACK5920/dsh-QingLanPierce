@@ -6,5 +6,7 @@
         tier: standard
         promptId: qinglan-core
         injectionOrder: -100
-        autoResend: true
+        autoResend: false
+        refusalRetry: true
+        tailReminder: true
         mildRecover: true

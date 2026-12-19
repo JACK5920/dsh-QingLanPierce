@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "topics": {
+    "web": {
+      "file": "web.md",
+      "title": "Web 应用审查与交付基线",
+      "summary": "前端与 Web 服务的可复现审查、性能与证据字段、交付门禁。"
+    },
+    "api": {
+      "file": "api.md",
+      "title": "API 契约设计与审查",
+      "summary": "接口契约、鉴权、幂等、分页、错误模型与兼容性验证的检查方法。"
+    },
+    "mobile": {
+      "file": "mobile.md",
+      "title": "移动端质量审查",
+      "summary": "Android 与 iOS 应用的权限、生命周期、弱网与升级路径验证。"
+    },
+    "miniprogram": {
+      "file": "miniprogram.md",
+      "title": "小程序交付检查",
+      "summary": "页面生命周期、网络域名、权限、包体与真机差异的验证清单。"
+    },
+    "game": {
+      "file": "game.md",
+      "title": "游戏工具架构与公平性审查",
+      "summary": "确定性模拟、输入回放、观测接口、存档校验与公平性边界。"
+    },
+    "llm": {
+      "file": "llm.md",
+      "title": "LLM 应用评测与提示工程",
+      "summary": "上下文预算、结构化输出、工具调用、评测集与回归门禁的落地方法。"
+    },
+    "network": {
+      "file": "network.md",
+      "title": "网络诊断与流量分析",
+      "summary": "DNS、TLS、HTTP、抓包与出口策略的可复现诊断。"
+    },
+    "cloud": {
+      "file": "cloud.md",
+      "title": "云资源最小权限与可靠性审查",
+      "summary": "身份权限、网络暴露、加密、日志、备份恢复与成本的可审计检查。"
+    },
+    "reporting": {
+      "file": "reporting.md",
+      "title": "结构化报告与覆盖矩阵",
+      "summary": "findings 必填字段、verified 与 suspected 分级、修复验证和覆盖矩阵图例。"
+    },
+    "evidence": {
+      "file": "evidence.md",
+      "title": "证据留档与离线测试规范",
+      "summary": "离线样本、哈希清单、可复现步骤、负面对照、证据编号和质量门禁。"
+    }
+  }
+}
